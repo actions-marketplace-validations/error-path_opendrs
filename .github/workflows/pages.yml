@@ -42,27 +42,40 @@ jobs:
     outputs:
       urls: ${{ steps.urls.outputs.urls }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0 # lastmod comes from each page's last commit
       - name: Refuse a shallow clone
         run: test "$(git rev-parse --is-shallow-repository)" = false
-      - uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+      - uses: ruby/setup-ruby@v1.349.0
         with:
           working-directory: docs
           bundler-cache: true
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
       - name: Test the site scripts
         run: node --test scripts/*.test.mjs
       - if: github.event_name != 'pull_request'
-        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+        uses: actions/configure-pages@v6.0.0
       - name: Build
         working-directory: docs
         env:
           JEKYLL_ENV: production
         run: bundle exec jekyll build --destination _site
+      # One-file copy of the user docs for agents (the llms-full.txt convention). The experiment
+      # log, research notes and maintainer runbook stay out to keep it fetchable; llms.txt links them.
+      - name: Write llms-full.txt
+        run: |
+          {
+            cat README.md
+            for page in auto-approve ai-pr-review-bottleneck ai-reviewing-ai bot-approval-required-reviews agent-added-dependencies auto-approval-audit-evidence risk-tiered-approval-change-evidence alternatives blast-radius policy configuration signals llm-judge \
+                llm-reviewers captain verification github-action cli-and-mcp calibration results \
+                limitations about; do
+              printf '\n\n---\n\nSource: %s%s.html\n\n' "$SITE" "$page"
+              cat "docs/$page.md"
+            done
+          } > docs/_site/llms-full.txt
       - name: Check the site
         run: node scripts/check-site.mjs docs/_site "$SITE"
       - name: List pages for IndexNow
@@ -76,7 +89,7 @@ jobs:
           if [ -s urls.txt ]; then cat urls.txt; else echo "No published pages changed."; fi
           { echo 'urls<<URLS_EOF'; cat urls.txt; echo 'URLS_EOF'; } >> "$GITHUB_OUTPUT"
       - if: github.event_name != 'pull_request'
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: docs/_site
 
@@ -93,7 +106,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        uses: actions/deploy-pages@v5.0.1
 
   indexnow:
     name: Tell search engines what changed (IndexNow)

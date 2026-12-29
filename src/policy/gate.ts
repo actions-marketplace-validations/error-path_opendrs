@@ -4,6 +4,7 @@ import { matchAny } from "../git/glob.js";
 import type { Authorship, HistoryIndex, LlmJudgement, ModelWeights, PolicyOutcome, PolicyRule, Signal, DiffInfo, Contribution, Tier, Decision } from "../domain/types.js";
 import { defaultConfig, type OpendrsConfig } from "../domain/config.js";
 import { featureValues, sigmoid } from "../model/logistic.js";
+import { AI_REVIEW_SIGNAL_ID } from "../signals/ai-review.js";
 import { countedChangedLines } from "../signals/size.js";
 import { suggestReviewers } from "./reviewers.js";
 
@@ -62,10 +63,11 @@ const PLAUSIBLE_RANGE: Record<string, [number, number]> = {
   "paths.blocked": [0, 1],
   "tests.missing": [0, 1],
   "llm.semantic": [0, Math.log(0.9 / 0.1) - Math.log(0.2 / 0.8)],
+  [AI_REVIEW_SIGNAL_ID]: [0, Math.log1p(10)],
 };
 
 const rangeOf = (id: string): [number, number] | undefined =>
-  PLAUSIBLE_RANGE[id] ?? (id.startsWith("lang.") || id.startsWith("llm.risk.") ? [0, 1] : undefined);
+  PLAUSIBLE_RANGE[id] ?? (id.startsWith("lang.") || id.startsWith("llm.risk.") || id.startsWith("source.") ? [0, 1] : undefined);
 
 interface Thresholds {
   green: number;
@@ -102,7 +104,13 @@ export function describeEmptyDiff(baseRef: string, headRef: string): string {
   );
 }
 
-/** Spec §6 decision order. Pure and deterministic given `now` (sampling is hashed from diff.head). */
+/**
+ * Decides what happens to a PR, in the order of spec §6. Pure and deterministic given `now` (sampling
+ * is hashed from `diff.head`).
+ *
+ * @param input - The score, signals, diff, config and PR state.
+ * @returns The tier, the decision and every rule that fired.
+ */
 export function decide(input: GateInput): PolicyOutcome {
   const { config, diff, model } = input;
   const auto = config.autoApprove;
@@ -136,6 +144,10 @@ export function decide(input: GateInput): PolicyOutcome {
   const unread = diff.files.filter((f) => f.ignored || f.binary).map((f) => f.path);
   if (unread.length > 0) {
     fire("human-review", `ignored or binary files are never auto-approved: ${list(unread)}`, "unread-files");
+  }
+  const unreadPatches = diff.files.filter((file) => file.hasUnreadablePatch && !file.ignored && !file.binary).map((file) => file.path);
+  if (unreadPatches.length > 0) {
+    fire("human-review", `files whose changed lines could not be read are never auto-approved: ${list(unreadPatches)}`, "unread-files");
   }
   // Control characters in a path are never legitimate and are how log and glob tricks start.
   const oddPaths = diff.files.flatMap((f) => [f.path, f.oldPath ?? ""]).filter((p) => /[\u0000-\u001f\u007f]/.test(p));
@@ -183,7 +195,10 @@ export function decide(input: GateInput): PolicyOutcome {
         ? deferredReview.below
         : percentileScore(model.percentiles, deferredReview.below)
       : undefined;
+  // A finding raises the score, and a raised score must never be what lands a PR, so none is deferred with one open.
+  const hasAiReviewFindings = input.signals.some((signal) => signal.id === AI_REVIEW_SIGNAL_ID && signal.value > 0);
   const deferrable =
+    !hasAiReviewFindings &&
     deferredBelow !== undefined &&
     input.score >= thresholds.green &&
     input.score < deferredBelow &&
@@ -250,6 +265,9 @@ export function decide(input: GateInput): PolicyOutcome {
 
   // 4. LLM failure, or an unknown whose plausible worst case changes the tier
   if (input.llmFailed) fire("human-review", "LLM judge failed; its absence counts as risk", "llm-failed");
+  // Whatever the score or the signal's weight, findings nobody could read never land on their own.
+  const unreadFindings = input.signals.find((signal) => signal.id === AI_REVIEW_SIGNAL_ID && signal.status === "unknown");
+  if (unreadFindings) fire("human-review", unreadFindings.summary, "unknowns");
   // 4a. requireSafe (RADAR §2.8): every hunk the judge saw must be in a safe category at or above
   // minConfidence, and it must have seen and classified all of them. The judge can only block here.
   // A source's own requireSafe (3c) turns the same rule on for that source.
@@ -289,8 +307,10 @@ export function decide(input: GateInput): PolicyOutcome {
   }
   const worst = sigmoid(input.logit + lifts.reduce((n, l) => n + l.lift, 0));
   const worstTier = tierOf(worst, thresholds);
-  // A deferrable PR is held to its band the way a green one is held to its tier.
-  if (worstTier !== tier || (deferrable && worst >= deferredBelow!)) {
+  // Any unknown that could add risk stops a deferral, even when the worst case stays inside the band.
+  // A green PR goes to a human when an unknown could lift it into the band, so landing one already in
+  // it would let an author pad a PR, or talk the judge into a higher score, to skip that review.
+  if (worstTier !== tier || (deferrable && lifts.length > 0)) {
     const alone = lifts
       .sort((a, b) => b.lift - a.lift)
       .map((l) => `${l.id} → ${sigmoid(input.logit + l.lift).toFixed(2)}`)
@@ -299,7 +319,7 @@ export function decide(input: GateInput): PolicyOutcome {
       lifts.length === 1
         ? `unknown ${lifts[0]!.id} could raise the score to ${worst.toFixed(2)} (${worstTier})`
         : `unknown signals could together raise the score to ${worst.toFixed(2)} (${worstTier}); alone: ${alone}`;
-    fire("human-review", reason, "unknowns");
+    fire("human-review", deferrable ? `${reason}; deferred review needs every weighted signal to be known` : reason, "unknowns");
   }
 
   // 4b. PR state: a draft is work in progress, and a change request is an open objection

@@ -3,21 +3,23 @@
 **A calibrated 0-1 risk score for every pull request, so AI-reviewed, low-blast-radius PRs can be
 auto-approved into the merge queue while risky ones still wait for a human.**
 
-[![GitHub Marketplace](https://img.shields.io/badge/Marketplace-opendrs%20Diff%20Risk%20Score-2ea44f?logo=github)](https://github.com/marketplace/actions/opendrs-diff-risk-score)
+[![GitHub Marketplace](https://img.shields.io/badge/Marketplace-opendrs%20PR%20Risk%20Score%20and%20Blast%20Radius-2ea44f?logo=github)](https://github.com/marketplace/actions/opendrs-pr-risk-score-and-blast-radius)
 [![CI](https://github.com/error-path/opendrs/actions/workflows/ci.yml/badge.svg)](https://github.com/error-path/opendrs/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/error-path/opendrs/badge)](https://scorecard.dev/viewer/?uri=github.com/error-path/opendrs)
 
 AI agents now write and review code faster than people can read it, so human review has become
 the bottleneck. Most pull requests are low risk, and a few cause most incidents. opendrs measures
 each PR's **blast radius** and risk: what the change touches, how many files depend on it, the
 history of the files it changes, author experience, missing tests and critical paths. It turns
-that into a 0-1 score using signals from your own git history. A team then sets a policy.
+that into a 0-1 PR risk score with a logistic model over signals from your own git history; no LLM or API key is
+needed. A team then sets a policy.
 For example, a PR that scores below 0.3 and has passed an AI review (Claude, CodeRabbit, Copilot
 or any check run) is approved and sent to the merge queue or auto-merge. Riskier PRs still wait
 for a human. The approach follows Meta's Diff Risk Score (DRS); opendrs is an independent,
 open-source implementation that runs in any git repository, with no service to host.
 
-**Contents:** [Install](#install) · [Quick start](#quick-start) · [How it works](#how-it-works) ·
+**Docs:** [error-path.github.io/opendrs](https://error-path.github.io/opendrs/) · **Contents:** [Install](#install) · [Quick start](#quick-start) · [How it works](#how-it-works) ·
 [Features](#features) · [Results](#results) · [CLI and MCP](#cli-and-mcp) ·
 [Documentation](#documentation) · [Limitations](#limitations) ·
 [Compared with other tools](#compared-with-other-tools) · [Prior art](#prior-art-and-credits)
@@ -26,9 +28,9 @@ open-source implementation that runs in any git repository, with no service to h
 
 | Use it as | Command | Details |
 |---|---|---|
-| GitHub Action | `uses: error-path/opendrs@v0` ([Marketplace](https://github.com/marketplace/actions/opendrs-diff-risk-score)) | Comments, labels and, optionally, approves and merges. [GitHub Action reference](docs/github-action.md) |
+| GitHub Action | `uses: error-path/opendrs@<release commit>`, or `@v0` for the latest 0.x release ([Marketplace](https://github.com/marketplace/actions/opendrs-pr-risk-score-and-blast-radius)) | Comments, labels and, optionally, approves and merges. [GitHub Action reference](docs/github-action.md) |
 | CLI | `npx @error-path/opendrs score` | [CLI, MCP server, Claude Code plugin and agent skill](docs/cli-and-mcp.md) |
-| MCP server (any agent) | `npx -y @error-path/opendrs mcp` | Tools: `score_diff`, `explain_file_risk`, `list_hotspots`, `suggest_reviewers` |
+| MCP server (any agent) | `npx -y @error-path/opendrs mcp` | Tools: `score_diff`, `review_brief`, `self_check_items`, `explain_file_risk`, `list_hotspots`, `suggest_reviewers` |
 | Claude Code plugin (skill plus MCP server) | `/plugin marketplace add error-path/opendrs`, then `/plugin install opendrs@opendrs` | |
 | Agent skill (Claude Code, Cursor, Codex and others) | `npx skills add error-path/opendrs` | [`plugin/skills/opendrs/SKILL.md`](plugin/skills/opendrs/SKILL.md) |
 | Docker (MCP server over stdio) | `docker build -t opendrs . && docker run -i --rm -v "$PWD:/repo" opendrs` | Mount the repository to score at `/repo` |
@@ -62,11 +64,17 @@ jobs:
   opendrs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0   # required: the score reads past commits and authors
-      - uses: error-path/opendrs@v0
+          persist-credentials: false   # keep the token out of .git/config
+      - uses: error-path/opendrs@70d3c9b72360269a05715d53aa490770773134bd # v0.8.2
 ```
+
+Both actions are pinned to a release commit, with the version in a comment; Dependabot can keep
+the pins current. `@v0` also works, but it is a moving tag that follows the latest 0.x release,
+so whoever can move it decides what runs with your token: pin a commit for any workflow that
+approves or merges.
 
 This only comments and labels. Approval is off until you turn it on in `.opendrs.yml` on your
 default branch; see [how to auto-approve low-risk PRs](docs/auto-approve.md) and the
@@ -117,7 +125,7 @@ editor nor the AI review comments showed. See [the captain brief](docs/captain.m
 | Calibration and backtest | Fit the weights to your history and measure capture at 5 / 10 / 50 % gated | run on demand | [Calibration](docs/calibration.md) |
 | Hard blocks and safety rails | Blocked paths, binaries, submodules, self-modification guard, sampling, stale-approval checks | on | [Policy](docs/policy.md) |
 | Auto-approval | Approve green PRs after your AI review passes, then auto-merge or the merge queue | off | [Auto-approve guide](docs/auto-approve.md) |
-| LLM judge | Classifies every hunk into safe or risk categories; can only raise the score | off | [LLM judge](docs/llm-judge.md) |
+| LLM judge | Classifies every hunk into safe or risk categories; can only raise the score. Works with Anthropic, OpenAI, Amazon Bedrock and [other vendors](docs/llm-judge.md#providers), including local Ollama | off | [LLM judge](docs/llm-judge.md) |
 | `requireSafe` gate | Auto-approve only when the judge calls every hunk safe with enough confidence | off | [LLM judge](docs/llm-judge.md) |
 | Per-source policy | Human, bot or AI-agent PRs get their own stricter green, daily cap and track record | off | [Policy](docs/policy.md) |
 | Deferred review | A PR just above green lands now and gets a post-merge review | off | [Policy](docs/policy.md) |
@@ -141,6 +149,7 @@ Every setting lives in `.opendrs.yml`, read from the base branch so a PR cannot 
 | ApacheJIT (15 Apache Java projects, official 2017–2019 test years, `apache/hadoop` left out because it has no positive labels) | Calibrated opendrs: AUC 0.823; catches 67 % of buggy commits in its riskiest 30 %, on par with a regression on the classic JIT metrics (0.821, 66 %) | [Results on ApacheJIT](docs/calibration.md#results-on-apachejit) |
 | ApacheJIT with the LLM judge (Claude Sonnet 5, 800 sampled test commits) | At confidence 8, the commits the judge calls all-safe are buggy at 5.3 %, against a 25.5 % base rate | [With the structured LLM judge](docs/calibration.md#with-the-structured-llm-judge) |
 | 27 public repositories (calibrate, then backtest) | Calibration beat the default priors on held-out commits in all nine repositories of the first run | [Benchmark results](docs/results.md) |
+| This repository's own pull requests (#25–#90, as of 2026-11-20) | 54 PRs scored: 31 green, 21 yellow, 2 red; 11 green PRs auto-approved | [opendrs on its own pull requests](docs/results.md#opendrs-on-its-own-pull-requests) |
 
 ## CLI and MCP
 
@@ -161,6 +170,12 @@ Flags, exit codes, MCP tools and the agent skill: [CLI, MCP server, Claude Code 
 | Page | Read it when you want to |
 |---|---|
 | [Auto-approve low-risk PRs](docs/auto-approve.md) | set up a risk-based approval gate step by step |
+| [Reduce the review bottleneck for AI-generated PRs](docs/ai-pr-review-bottleneck.md) | compare the options and see where opendrs fits |
+| [Is AI reviewing AI just self-review?](docs/ai-reviewing-ai.md) | decide what an AI review of an AI-written PR can and cannot vouch for |
+| [Why a bot approval does not count](docs/bot-approval-required-reviews.md) | fix a GitHub Actions or bot approval that required reviews or auto-merge ignore |
+| [Review PRs where an agent adds a dependency](docs/agent-added-dependencies.md) | know what opendrs does with manifest and lockfile changes, and what to check yourself |
+| [What auto-approval leaves for auditors](docs/auto-approval-audit-evidence.md) | export the record of what the gate approved, and know what it does not settle |
+| [Risk-tiered approval as change evidence](docs/risk-tiered-approval-change-evidence.md) | use a PR risk score in a regulated team's change control, and see what regulators do and do not say |
 | [GitHub Action reference](docs/github-action.md) | look up inputs, outputs, permissions, branch rules and the scheduled sweep |
 | [Policy and safety rails](docs/policy.md) | know exactly why a PR was or was not approved |
 | [Configuration reference](docs/configuration.md) | change `.opendrs.yml` |
@@ -195,6 +210,7 @@ The full list: [known limitations](docs/limitations.md).
 | A risk gate that approves or merges low-risk PRs, measured on your own history, with no service to host | opendrs |
 | An LLM's judgment of each PR as the gate | PR-Agent's auto-approval, Merge Steward or MergeShield Risk Check; opendrs's optional LLM judge can only raise the score |
 | Approval inside Cursor's cloud on a team plan | Cursor approval agents |
+| Approval from the hosted AI reviewer you already use | Greptile, cubic, CodeRabbit, Macroscope, Devin Review or Copilot code review (approve); Gitar or Dash0 AutoMerge (approve and merge) |
 | Review comments on the code | An AI reviewer (Claude Code, CodeRabbit, PR-Agent), with opendrs running after it |
 
 The full comparison, with how each tool scores and where it runs, is at

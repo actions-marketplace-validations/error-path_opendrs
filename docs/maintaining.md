@@ -29,30 +29,68 @@ A short runbook for the maintainer.
 
 ## Releasing
 
-1. Update `version` in `package.json`, `package-lock.json`, `src/version.ts` and both fields of
-   `server.json`, add a section to `CHANGELOG.md`, and rebuild `action/dist`.
-2. Merge that PR.
-3. Tag the release and move the major tag (from a network that allows pushes):
+Most of a release runs in GitHub Actions. You do only the steps that need your judgement or your
+2FA code: starting it, reading and merging the release PR, publishing the draft release, approving
+npm, and finishing.
 
-   ```sh
-   git checkout main && git pull
-   git tag v0.2.0 && git tag -f v0
-   git push origin v0.2.0 && git push -f origin v0
-   ```
-
-4. Create a GitHub release from the tag with the changelog section as notes. Publishing it starts
+1. Under **Actions**, open **Prepare a release** (`release-prepare.yml`), choose **Run workflow**
+   and give the version, such as `0.7.2`. Only the repository owner can run it. Its first job runs
+   `npm run release:prepare` on `main` with no secret: that sets the version in `package.json`,
+   `package-lock.json`, `src/version.ts`, both fields of `server.json` and the golden score
+   fixture, renames `## Unreleased` in `CHANGELOG.md` to the dated release, and rebuilds
+   `action/dist`. Its second job installs nothing, refuses a patch that touches any other file, and
+   opens the release PR as opendrs-bot, so CI runs on it. Before you run it, make sure the
+   `## Unreleased` section says what the release ships.
+2. Read the changelog section in the PR and merge it when CI passes. The self-modification guard
+   never auto-approves it (it changes `action/dist`), so you merge it.
+3. **Tag a release** (`release-tag.yml`) runs on that merge: it tags the merge commit `vX.Y.Z` and
+   drafts the GitHub release with the changelog section as notes. A push to `main` whose
+   `package.json` version is already tagged does nothing.
+4. Open the draft from the run's summary or the **Releases** page, tick **Publish this Action to
+   the GitHub Marketplace** (only the web form has it), and publish with your 2FA code. That
+   updates the Marketplace listing from `action.yml`; the form refuses a `description` of 125
+   characters or more (a test in `tests/action/workflows.test.ts` checks this). Publishing starts
    the **Publish to npm** workflow (`publish.yml`), which stages the package on npm (see below).
 5. When that run passes, approve the staged version on npmjs.com, in the package's
-   **Staged Packages** tab, with your 2FA code. Then check that
-   `npm view @error-path/opendrs version` shows the release.
-6. Update the MCP registry entry: run `mcp-publisher login github` and `mcp-publisher publish` from
-   the tag. The registry checks that the npm package's `mcpName` matches `server.json`'s `name`,
-   so publish to npm first.
-7. Only after npm has the new version, open a PR that updates the plugin: set `version` in
-   `plugin/.claude-plugin/plugin.json` and every pinned `@error-path/opendrs@<version>` in
-   `plugin/.claude-plugin/plugin.json`, `plugin/commands/opendrs-review.md` and
-   `plugin/skills/opendrs/SKILL.md`. The directory follows `main`, so a pin merged before you
-   approve the staged version would point at a version that does not exist yet.
+   **Staged Packages** tab, with your 2FA code.
+6. Under **Actions**, open **Finish a release** (`release-finish.yml`), choose **Run workflow** and
+   give the tag, such as `v0.7.2`. Only the repository owner can run it. It checks that npm serves
+   the version, publishes `server.json` to the MCP registry with the run's OIDC token (a re-run
+   skips a version the registry already lists), moves the major tag (`v0`) to the release, and
+   opens one PR as opendrs-bot that pins the Claude Code plugin and `llms-install.md` (`pin-plugin`) and this
+   repository's own opendrs step (`pin-dogfood`, in `.github/actions/opendrs-release/action.yml`)
+   to the release, and the workflow examples in the README, `docs/github-action.md`,
+   `docs/auto-approve.md`, `docs/llm-reviewers.md` and the `opendrs init` template (`pin-docs`) to
+   the release commit. A prerelease leaves the docs on the last stable release. Untick **Move the major tag** for a release with a breaking change; a
+   prerelease never moves it. The registry checks that the npm package's `mcpName` matches
+   `server.json`'s `name`, so this must run after npm has the version.
+7. Merge the pins PR when CI passes. The plugin directory follows `main`, so a pin merged before
+   npm has the version would point at a version that does not exist yet; that is why it comes
+   last. The dogfood pin is in a composite action rather than in `opendrs.yml` because a
+   workflow's token may not change files under `.github/workflows/`. `opendrs.yml` restores
+   that file from the PR's base commit before running it, so a PR never runs its own copy of the pin:
+   the pins PR is still scored by the previous release, and the new one applies from the next PR.
+
+   Then move the three `error-path/opendrs@` tags in `.github/workflows/opendrs-fork.yml` to the
+   new release and run `gh actions-lock` (see [Actions lockfile](#actions-lockfile)), in a PR of
+   your own or by merging Dependabot's if it opened one. Check that `actions.lock` records the
+   tag's commit (`git rev-parse v0.7.2^{commit}`): no test can tell a release commit from another.
+
+   If a workflow cannot run, every step still works by hand: `npm run release:prepare -- 0.7.2` on
+   a branch and a PR; `git tag v0.7.2 && git push origin v0.7.2` after the merge;
+   `git tag -f v0 v0.7.2 && git push -f origin v0`; `mcp-publisher login github` and
+   `mcp-publisher publish` from the tag; and `node scripts/release.mjs pin-plugin 0.7.2` plus
+   `node scripts/release.mjs pin-dogfood 0.7.2 <tag commit SHA>` on a branch and a PR. To move to a
+   newer mcp-publisher, update `PUBLISHER_VERSION` and `PUBLISHER_SHA256` (the release's
+   `mcp-publisher_linux_amd64.tar.gz` digest) together.
+
+   **Prepare a release** and **Finish a release** push and open PRs with the opendrs-bot app
+   (`OPENDRS_APP_CLIENT_ID`, `OPENDRS_APP_PRIVATE_KEY`), with a token narrowed to contents and pull
+   requests, because a PR opened with the workflow's own token would not start CI.
+8. Refresh the directory listings that are not driven by the registry: on
+   [Glama](https://glama.ai/mcp/servers) (configured by `glama.json`) and on
+   [mcp.so](https://mcp.so/servers/opendrs), sign in as a maintainer and check that the listing
+   shows the new version; update it by hand if it does not.
 
 Users pin `@v0`, so moving `v0` ships the release to them. Never move `v0` to a version with a
 breaking change; release `v1` instead.
@@ -86,6 +124,28 @@ or `npm stage download`).
 workflow under **Actions**, choose **Run workflow** and give the release tag, such as `v0.5.2`. If
 the version is already staged, approve or reject that one instead of staging it again. Publishing
 by hand from the tag with `npm login` and `npm publish` also still works, with your 2FA code.
+
+## Actions lockfile
+
+The workflows name each action by its version tag, such as `actions/checkout@v7.0.1`, and
+`.github/workflows/actions.lock` records the commit each tag pointed to when it was locked. Actions
+runs that commit even if someone moves the tag later, and refuses to start a workflow that uses an
+action the lockfile does not list. Both were checked on a throwaway PR: with the lockfile recording
+another commit for `actions/checkout@v7.0.1`, the jobs ran that commit; with a tag the lockfile
+did not list, the run failed to start. No repository setting was needed.
+
+- **After you change a `uses:` line**, run `gh actions-lock` (the GitHub CLI extension
+  `github/gh-actions-lock`) and commit the lockfile with the change. Dependabot updates the lockfile
+  in its own Actions PRs. Never edit the lockfile by hand.
+- **Review a lockfile change like a pin change.** Actions trusts the commit it records, so a PR that
+  changes a `commit:` line changes the code that runs. Every file under `.github/` is in the default
+  `paths.block`, so opendrs always sends such a PR to a human.
+- **`opendrs.yml` stays out of the lockfile** and keeps full commit SHAs. It runs the base
+  branch's copy of `.github/actions/opendrs-release`; the lockfile would need a `$/` reference
+  there, which runs the PR's own copy, so a PR could change the code that decides whether to
+  approve it. Lock the other workflows only:
+  `gh actions-lock $(ls .github/workflows/*.yml | grep -v '/opendrs.yml$')`.
+- The scorecard action's container image has no digest, so the lockfile does not fix it.
 
 ## Docs site
 

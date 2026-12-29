@@ -664,6 +664,12 @@ describe("decide: rule 4 (unknowns and LLM failure)", () => {
     expect(out.decision).toBe("human-review");
   });
 
+  it("counts an unknown source at its worst case once a calibrated model weighs it", () => {
+    const model: ModelWeights = { ...DEFAULT_WEIGHTS, weights: { ...DEFAULT_WEIGHTS.weights, "source.agent": 3 } };
+    expect(decide(input({ signals: [unknown("source.agent", 0)] })).decision).toBe("auto-approve");
+    expect(decide(input({ model, signals: [unknown("source.agent", 0)] })).reasons[0]).toContain("unknown source.agent could raise the score");
+  });
+
   it("ignores unknowns with zero weight and treats unknowns without a known range as risk", () => {
     expect(decide(input({ signals: [unknown("lang.js", 0)] })).decision).toBe("auto-approve");
     const model: ModelWeights = { ...DEFAULT_WEIGHTS, weights: { ...DEFAULT_WEIGHTS.weights, "custom.feature": 0.1 } };
@@ -857,6 +863,29 @@ describe("decide: deferred review", () => {
   });
 });
 
+describe("decide: a higher score never lands a PR that a lower one would not", () => {
+  const deferring = { autoApprove: { sampleRate: 0, deferredReview: { enabled: true, below: 0.5 } } };
+  const decisionsByScore = (signals: Signal[]) =>
+    Array.from({ length: 99 }, (_, index) => decide(input({ score: (index + 1) / 100, signals, cfg: deferring })).decision);
+
+  it.each(["blast.dependents", "tests.missing", "paths.critical"])("with %s unknown, every score above the first one sent to a human goes to a human too", (id) => {
+    const decisions = decisionsByScore([unknown(id, 0)]);
+    const firstHumanReview = decisions.indexOf("human-review");
+    expect(firstHumanReview).toBeGreaterThan(0);
+    expect(new Set(decisions.slice(firstHumanReview))).toEqual(new Set(["human-review"]));
+  });
+
+  it("still defers a PR in the band when nothing that matters to the score is unknown", () => {
+    expect(new Set(decisionsByScore([]).slice(29, 49))).toEqual(new Set(["deferred-review"]));
+    expect(new Set(decisionsByScore([unknown("paths.config", 0)]).slice(29, 49))).toEqual(new Set(["deferred-review"]));
+  });
+
+  it("says why an unknown stops a deferral whose worst case is still inside the band", () => {
+    const outcome = decide(input({ score: 0.32, signals: [unknown("blast.dependents", Math.log1p(10))], cfg: deferring }));
+    expect(outcome.reasons[0]).toMatch(/^unknown blast\.dependents could raise the score to 0\.\d\d \(yellow\); deferred review needs every weighted signal to be known$/);
+  });
+});
+
 describe("decide: landing delay", () => {
   const agent: Authorship = { kind: "agent", name: "Claude Code", evidence: [], verified: false };
   const cfg = (auto: number, sources: Record<string, unknown> = {}) => ({ autoApprove: { sampleRate: 0, landingDelayMinutes: auto }, sources });
@@ -908,5 +937,24 @@ describe("rules (tagged subset of reasons, for the brief's needsHuman)", () => {
     expect(odd.rules!.map((r) => r.rule)).toContain("control-chars");
     const sub = decide(input({ files: [{ ...file("vendor/x"), submodule: true }] }));
     expect(sub.rules!.map((r) => r.rule)).toContain("submodule");
+  });
+});
+
+describe("decide: AI review findings", () => {
+  const findings = (value: number): Signal => ({ id: "ai_review.unresolved", value, status: "observed", summary: "findings", evidence: [] });
+  const deferring = { autoApprove: { sampleRate: 0, deferredReview: { enabled: true, below: 0.55 } } };
+  // The unknown can lift 0.28 over green (0.3), but 0.35 stays yellow and inside the deferred band.
+  const unknownCritical = unknown("paths.critical", 0);
+  const model = { ...DEFAULT_WEIGHTS, weights: { "paths.critical": 0.2, "ai_review.unresolved": 0.5 } };
+
+  it("never lets a finding land a PR that would go to a human without it, by lifting it into the deferred band", () => {
+    const without = decide(input({ score: 0.28, signals: [unknownCritical, findings(0)], model, cfg: deferring }));
+    const withFinding = decide(input({ score: 0.35, signals: [unknownCritical, findings(Math.log1p(1))], model, cfg: deferring }));
+    expect(without.decision).toBe("human-review");
+    expect(withFinding.decision).toBe("human-review");
+  });
+
+  it("still defers a PR in the band when no finding is open", () => {
+    expect(decide(input({ score: 0.35, signals: [findings(0)], cfg: deferring })).decision).toBe("deferred-review");
   });
 });

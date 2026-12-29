@@ -24,14 +24,14 @@ function apiMessage(text: string): string {
   return text.slice(0, 300);
 }
 
-async function attempt(label: string, url: string, init: RequestInit): Promise<{ res: Response; text: string }> {
+async function attempt(label: string, url: string, init: RequestInit, timeoutMs: number): Promise<{ res: Response; text: string }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...init, signal: controller.signal, redirect: "error" });
     return { res, text: await res.text() };
   } catch (e) {
-    if (controller.signal.aborted) throw new OpendrsError(`${label} request timed out after ${TIMEOUT_MS / 1000} s`, "llm");
+    if (controller.signal.aborted) throw new OpendrsError(`${label} request timed out after ${timeoutMs / 1000} s`, "llm");
     throw new OpendrsError(`${label} request failed: ${(e as Error).message}`, "llm");
   } finally {
     clearTimeout(timer);
@@ -39,10 +39,40 @@ async function attempt(label: string, url: string, init: RequestInit): Promise<{
 }
 
 /**
- * POST JSON with a 60 s timeout per attempt and one retry on 429/5xx.
- * `secret` is scrubbed from every error message, in case an API echoes the key back.
+ * Joins a server's base URL and an endpoint path.
+ *
+ * @param baseUrl - The server URL, which may end in any number of slashes. It comes from the config.
+ * @param path - The endpoint path, starting with `/`, such as `/chat/completions`.
+ * @returns The full URL with exactly one slash between the two. Slashes are trimmed in a loop, not by a
+ * regex: `/\/+$/` is quadratic on a long run of slashes.
  */
-export async function postJson(label: string, url: string, headers: Record<string, string>, body: unknown, secret?: string): Promise<unknown> {
+export function endpointUrl(baseUrl: string, path: string): string {
+  let end = baseUrl.length;
+  while (end > 0 && baseUrl[end - 1] === "/") end--;
+  return `${baseUrl.slice(0, end)}${path}`;
+}
+
+/**
+ * Posts JSON, retrying once on 429/5xx.
+ *
+ * @param label - The API's name in error messages.
+ * @param url - The full endpoint URL.
+ * @param headers - Headers added to `content-type: application/json`.
+ * @param body - The value to send as JSON.
+ * @param secret - The key, scrubbed from every error message in case an API echoes it back.
+ * @param timeoutMs - The limit for each attempt. Defaults to 60 s.
+ * @returns The parsed JSON reply.
+ * @throws {@link OpendrsError} With code `llm` on a timeout, a network failure, a non-2xx status
+ * (the message starts `<label> request failed: HTTP <status>`) or a reply that is not JSON.
+ */
+export async function postJson(
+  label: string,
+  url: string,
+  headers: Record<string, string>,
+  body: unknown,
+  secret?: string,
+  timeoutMs: number = TIMEOUT_MS,
+): Promise<unknown> {
   const redact = (e: OpendrsError) =>
     secret ? new OpendrsError(e.message.replaceAll(secret, "[redacted]"), "llm") : e;
   const init: RequestInit = { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) };
@@ -51,7 +81,7 @@ export async function postJson(label: string, url: string, headers: Record<strin
     let res: Response;
     let text: string;
     try {
-      ({ res, text } = await attempt(label, url, init));
+      ({ res, text } = await attempt(label, url, init, timeoutMs));
     } catch (e) {
       throw redact(e as OpendrsError);
     }

@@ -41,6 +41,7 @@ export type Op =
   | "viewer"
   | "user"
   | "getPull"
+  | "listPulls"
   | "listCommits"
   | "disableAutoMerge"
   | "dequeue"
@@ -61,7 +62,8 @@ export type Op =
   | "mergeSettings"
   | "enableAutoMerge"
   | "enqueue"
-  | "requestReviewers";
+  | "requestReviewers"
+  | "reviewThreads";
 
 export interface FakeGitHub {
   /** GraphQL `viewer.login`. For GITHUB_TOKEN that is "github-actions", without "[bot]". */
@@ -70,6 +72,8 @@ export interface FakeGitHub {
   self: FakeUser;
   /** PR #7's current head sha, as GET /pulls/7 reports it. */
   headSha: string;
+  /** GET /pulls: the open pull requests, returned whatever the `head` filter asks for. */
+  pulls: unknown[];
   /** GET /pulls/7/commits, oldest first. */
   commits: FakeCommit[];
   /** Message of the GraphQL error that disable/dequeue return; undefined = success. */
@@ -88,6 +92,8 @@ export interface FakeGitHub {
   protection?: { required_pull_request_reviews?: { dismiss_stale_reviews?: boolean; required_approving_review_count?: number } };
   mergeQueue: boolean;
   mergeCommitAllowed: boolean;
+  /** Review threads on PR #7, as `reviewThread` builds them. */
+  reviewThreads: unknown[];
   /** Operations that answer 403. */
   forbid: Set<Op>;
   /** Operations that answer 500. */
@@ -102,12 +108,40 @@ export interface FakeGitHub {
 const json = (status: number, data: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", ...headers } });
 
+/**
+ * Builds a review thread as GraphQL returns it.
+ *
+ * @param author - The author of the thread's first comment; null for a deleted account.
+ * @param resolution - Whether and by whom the thread is resolved; open by default.
+ * @returns The thread node.
+ */
+export const reviewThread = (author: { __typename: string; login: string } | null, resolution: { isResolved: boolean; resolvedBy: { login: string } | null } = { isResolved: false, resolvedBy: null }) => ({
+  ...resolution,
+  comments: { nodes: [{ author }] },
+});
+
+/**
+ * Builds one page of review threads as GraphQL returns it.
+ *
+ * @param nodes - The page's threads.
+ * @param page - The total GitHub reports (the page's length by default), and the cursor of the next page if there is one.
+ * @returns The `data` of the reply.
+ */
+export const reviewThreadsPage = (nodes: unknown[], page: { totalCount?: number; endCursor?: string } = {}) => ({
+  repository: {
+    pullRequest: {
+      reviewThreads: { totalCount: page.totalCount ?? nodes.length, pageInfo: { hasNextPage: page.endCursor !== undefined, endCursor: page.endCursor ?? null }, nodes },
+    },
+  },
+});
+
 /** Stub global fetch with a small in-memory GitHub for PR #7 of o/r. */
 export function installFakeGitHub(init: Partial<FakeGitHub> = {}): FakeGitHub {
   const gh: FakeGitHub = {
     viewer: "github-actions",
     self: BOT,
     headSha: "",
+    pulls: [],
     commits: [],
     comments: [],
     labels: [],
@@ -117,6 +151,7 @@ export function installFakeGitHub(init: Partial<FakeGitHub> = {}): FakeGitHub {
     rules: [STALE_APPROVALS_DISMISSED],
     mergeQueue: false,
     mergeCommitAllowed: true,
+    reviewThreads: [],
     forbid: new Set(),
     fail: new Set(),
     reject: new Set(),
@@ -143,6 +178,7 @@ export function installFakeGitHub(init: Partial<FakeGitHub> = {}): FakeGitHub {
       return json(200, { data: data() });
     };
     if (query.includes("viewer")) return gql("viewer", () => ({ viewer: { login: gh.viewer } }));
+    if (query.includes("reviewThreads")) return gql("reviewThreads", () => reviewThreadsPage(gh.reviewThreads));
     for (const [mutation, op] of [["disablePullRequestAutoMerge", "disableAutoMerge"], ["dequeuePullRequest", "dequeue"]] as const) {
       if (!query.includes(mutation)) continue;
       if (gh.mergeStateError && !gh.forbid.has(op) && !gh.fail.has(op)) {
@@ -182,8 +218,16 @@ export function installFakeGitHub(init: Partial<FakeGitHub> = {}): FakeGitHub {
       // Installation tokens such as GITHUB_TOKEN cannot read /user.
       if (route === "GET /user") return handle("user", path, undefined, () => json(403, { message: "Resource not accessible by integration" }));
       if (route === `GET ${pr}/pulls/7`) return handle("getPull", path, undefined, () => json(200, { number: 7, head: { sha: gh.headSha } }));
+      // The query is kept in the log so a test can check which head the caller asked for.
+      if (route === `GET ${pr}/pulls`) return handle("listPulls", `${path}${url.search}`, undefined, () => json(200, gh.pulls));
       if (route === `GET ${pr}/pulls/7/commits`) return handle("listCommits", path, undefined, () => json(200, gh.commits));
-      if (route === `GET ${pr}/issues/7/comments`) return handle("listComments", path, undefined, () => json(200, gh.comments));
+      if (route === `GET ${pr}/issues/7/comments`)
+        return handle("listComments", path, undefined, () => {
+          // Served 100 per page, oldest first, with a `next` link while more remain, as GitHub does.
+          const page = Number(url.searchParams.get("page") ?? "1");
+          const next = `<${API}${path}?per_page=100&page=${page + 1}>; rel="next"`;
+          return json(200, gh.comments.slice((page - 1) * 100, page * 100), page * 100 < gh.comments.length ? { link: next } : {});
+        });
       if (route === `POST ${pr}/issues/7/comments`)
         return handle("createComment", path, body, () => {
           const id = nextId++;

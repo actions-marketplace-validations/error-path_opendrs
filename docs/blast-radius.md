@@ -1,6 +1,6 @@
 ---
-title: "What is the blast radius of a pull request?"
-description: "PR blast radius is how much can break if a change is wrong: how many files depend on it and which public symbols changed, scored 0-1 by opendrs."
+title: "PR blast radius: what it is and how to measure it"
+description: "PR blast radius is how much can break if a change is wrong: how many files depend on it and which public symbols changed. How to measure it."
 ---
 
 # What is the blast radius of a pull request?
@@ -10,8 +10,8 @@ a file that nothing imports has a small blast radius. The same line in a utility
 import, or in an exported function other services call, has a large one.
 
 Blast radius alone does not make a change risky. A large, well-tested change by someone who knows
-the code is often safer than a small, untested change to fragile code. So opendrs reports blast
-radius as two signals and combines them with the others into one score.
+the code is often safer than a small, untested change to fragile code. So opendrs, an open-source
+PR risk scorer that runs in your CI with no LLM, reports blast radius as two signals and combines them with the others into one score.
 
 ## How opendrs measures it
 
@@ -54,7 +54,8 @@ otherwise repeat a raw dependents count — that is editor trivia the captain ca
 
 A logistic model turns the signals into a probability between 0 and 1. Each signal's contribution
 is shown in the PR comment, so you can see why a PR scored what it did. The default weights are
-priors; `opendrs calibrate` fits them to your repository's history. The full feature table and
+priors; `opendrs calibrate` fits them to your repository's history (see
+[Calibration and backtesting](calibration.md)). The full feature table and
 its link to Meta's Diff Risk Score are in the
 [signal reference](signals.md#metas-drs-features-and-their-opendrs-signals).
 

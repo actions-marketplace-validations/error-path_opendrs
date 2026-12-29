@@ -1,5 +1,5 @@
 import { OpendrsError, type LlmProvider } from "../domain/types.js";
-import { postJson } from "./http.js";
+import { endpointUrl, postJson } from "./http.js";
 import { parseJudgement } from "./parse.js";
 import { buildMessages } from "./prompt.js";
 import { JUDGEMENT_SCHEMA } from "./schema.js";
@@ -14,10 +14,11 @@ const VERIFY_MAX_TOKENS = 8_000;
 
 // Models up to Opus 4.6 / Sonnet 4.6 / Haiku 4.5 accept `temperature`. Opus 4.7+, Sonnet 5 and later
 // reject non-default sampling parameters with a 400, so those get a low effort setting instead.
-const ACCEPTS_TEMPERATURE = /claude-(?:3[\w.-]*|(?:opus|sonnet|haiku)-4(?:-[0-6])?(?:[-@]\d{8})?)$/;
+// The `{0,40}` bound on the model suffix keeps the match linear on long, hostile model names.
+const ACCEPTS_TEMPERATURE = /claude-(?:3[\w.-]{0,40}|(?:opus|sonnet|haiku)-4(?:-[0-6])?(?:[-@]\d{8})?)$/;
 // Structured outputs (`output_config.format`) exist from Opus 4.1 / Haiku 4.5 / Sonnet 4.5 on; Claude 3.x and
 // the 4.0 models reject the parameter, so they rely on the prompt alone.
-const LACKS_STRUCTURED_OUTPUTS = /claude-(?:3[\w.-]*|(?:opus|sonnet|haiku)-4(?:-0)?(?:[-@]\d{8})?)$/;
+const LACKS_STRUCTURED_OUTPUTS = /claude-(?:3[\w.-]{0,40}|(?:opus|sonnet|haiku)-4(?:-0)?(?:[-@]\d{8})?)$/;
 
 interface MessagesResponse {
   stop_reason?: string;
@@ -25,8 +26,17 @@ interface MessagesResponse {
   usage?: { input_tokens?: number; output_tokens?: number };
 }
 
-export function createAnthropicProvider(opts: { model: string; apiKey: string; baseUrl?: string }): LlmProvider {
-  const url = `${(opts.baseUrl ?? ANTHROPIC_DEFAULT_BASE_URL).replace(/\/+$/, "")}/v1/messages`;
+/**
+ * Creates the provider that calls the Anthropic Messages API, or a server that speaks it.
+ *
+ * @param opts - The model, the API key and the server URL (default: api.anthropic.com). Without
+ *   a key, the request has no `x-api-key` header; only a local server is called that way.
+ *   `timeoutMs` limits each request; unset means the HTTP client's limit.
+ * @returns The provider for the judge and the verification pass.
+ */
+export function createAnthropicProvider(opts: { model: string; apiKey?: string; baseUrl?: string; timeoutMs?: number }): LlmProvider {
+  const url = endpointUrl(opts.baseUrl ?? ANTHROPIC_DEFAULT_BASE_URL, "/v1/messages");
+  const auth: Record<string, string> = opts.apiKey ? { "x-api-key": opts.apiKey } : {};
   const samplingFor = (schema: unknown) => {
     const outputConfig = {
       ...(ACCEPTS_TEMPERATURE.test(opts.model) ? {} : { effort: "low" }),
@@ -44,15 +54,16 @@ export function createAnthropicProvider(opts: { model: string; apiKey: string; b
     postJson(
       "Anthropic API",
       url,
-      { "x-api-key": opts.apiKey, "anthropic-version": API_VERSION },
+      { ...auth, "anthropic-version": API_VERSION },
       { model: opts.model, max_tokens: maxTokens, ...sampling, system, messages: [{ role: "user", content: user }] },
       opts.apiKey,
+      opts.timeoutMs,
     ) as Promise<MessagesResponse>;
 
   const textOf = (res: MessagesResponse) =>
     (res.content ?? [])
-      .filter((b) => b.type === "text")
-      .map((b) => b.text ?? "")
+      .filter((contentBlock) => contentBlock.type === "text")
+      .map((contentBlock) => contentBlock.text ?? "")
       .join("");
 
   return {
@@ -75,7 +86,7 @@ export function createAnthropicProvider(opts: { model: string; apiKey: string; b
       if (res.stop_reason === "max_tokens") {
         throw new OpendrsError(`LLM reply was cut off at max_tokens (${VERIFY_MAX_TOKENS}); too many candidates to verify in one reply`, "llm");
       }
-      const files = [...new Set(input.candidates.map((c) => c.file))];
+      const files = [...new Set(input.candidates.map((candidate) => candidate.file))];
       return {
         verdicts: parseVerification(textOf(res), input.candidates, files),
         usage: { inputTokens: res.usage?.input_tokens ?? 0, outputTokens: res.usage?.output_tokens ?? 0 },

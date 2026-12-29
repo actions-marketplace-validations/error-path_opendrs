@@ -12,7 +12,27 @@ vi.mock("../../src/report/markdown.js", async (importOriginal) => ({
 }));
 
 const { scoreDiff } = await import("../../src/engine.js");
-const { readInputs, runFromEnv } = await import("../../src/action/env.js");
+const { readInputs, readMode, runFromEnv } = await import("../../src/action/env.js");
+const { git, setGitEnvironment } = await import("../../src/git/exec.js");
+
+describe("readMode", () => {
+  it("defaults to full, so a workflow without the input behaves as before", () => {
+    expect(readMode({})).toBe("full");
+    expect(readMode({ INPUT_MODE: "" })).toBe("full");
+    expect(readMode({ INPUT_MODE: " Full " })).toBe("full");
+  });
+
+  it("reads the three fork modes", () => {
+    expect(readMode({ INPUT_MODE: "score-only" })).toBe("score-only");
+    expect(readMode({ INPUT_MODE: "fork-comment" })).toBe("fork-comment");
+    expect(readMode({ INPUT_MODE: "fork-failure" })).toBe("fork-failure");
+  });
+
+  it("rejects anything else without repeating it", () => {
+    expect(() => readMode({ INPUT_MODE: "approve <img>" })).toThrow(/mode.*full, score-only, fork-comment or fork-failure/);
+    expect(() => readMode({ INPUT_MODE: "approve <img>" })).not.toThrow(/img/);
+  });
+});
 
 describe("readInputs", () => {
   it("applies the defaults", () => {
@@ -72,6 +92,7 @@ describe("runFromEnv", () => {
     repo = undefined;
     vi.unstubAllGlobals();
     vi.clearAllMocks();
+    setGitEnvironment(undefined);
   });
 
   function setup() {
@@ -111,12 +132,35 @@ describe("runFromEnv", () => {
     expect(t.out()).toContain("::group::Score");
   });
 
+  it("gives git the token for its own fetches, masked in the log, so the checkout needs no stored credentials", async () => {
+    const t = setup();
+    vi.mocked(scoreDiff).mockResolvedValue(fakeResult(0.2, "green", "human-review"));
+    expect(await runFromEnv(t.env, t.write)).toBe(0);
+    const credentials = Buffer.from("x-access-token:t").toString("base64");
+    expect(t.out()).toContain(`::add-mask::${credentials}\n`);
+    expect(await git(t.env.GITHUB_WORKSPACE!, ["config", "--get-all", "http.https://github.com/.extraheader"])).toBe(`\nAUTHORIZATION: basic ${credentials}\n`);
+  });
+
   it("returns 1 with an ::error:: on an operational error, without a stack trace", async () => {
     const t = setup();
     vi.mocked(scoreDiff).mockRejectedValue(new Error("git diff failed"));
     expect(await runFromEnv(t.env, t.write)).toBe(1);
     expect(t.out()).toContain("::error::git diff failed");
     expect(t.out()).not.toContain("    at ");
+  });
+
+  it("runs the full flow when mode is not set or is full, and fails on an unknown mode before any GitHub call", async () => {
+    for (const mode of [undefined, "full"]) {
+      const fullRun = setup();
+      vi.mocked(scoreDiff).mockResolvedValue(fakeResult(0.2, "green", "human-review"));
+      expect(await runFromEnv({ ...fullRun.env, ...(mode === undefined ? {} : { INPUT_MODE: mode }) }, fullRun.write)).toBe(0);
+      expect(fullRun.out()).toContain("::group::Score");
+      repo?.cleanup();
+    }
+    const unknownModeRun = setup();
+    expect(await runFromEnv({ ...unknownModeRun.env, INPUT_MODE: "everything" }, unknownModeRun.write)).toBe(1);
+    expect(unknownModeRun.out()).toMatch(/::error::Input 'mode' must be/);
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
   });
 
   it("returns 1 when the event payload is missing", async () => {

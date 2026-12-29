@@ -6,6 +6,172 @@ All notable changes to opendrs. Versions follow [Semantic Versioning](https://se
 
 ### Added
 
+- Select Hopscotch with `llm.provider: hopscotch` and `HOPSCOTCH_API_KEY`.
+- Select TrustedRouter with `llm.provider: trustedrouter` and `TRUSTEDROUTER_API_KEY`.
+- Select MartLLM with `llm.provider: martllm` and `MARTLLM_API_KEY`.
+
+### Changed
+
+- The comment on fork pull requests has the layout of the main comment: the heading with the
+  decision (always human review), the commits scored, the captain priority and the review focus,
+  and a "Score details" fold with each signal's summary, the unknowns and the policy reasons. It
+  still carries no text of the fork's own: summaries and reasons are printed only from a fixed
+  list of wordings with their numbers, a file is named only by its language ("1 TypeScript
+  file"), and a summary or reason with no fixed wording reads "not shown for a fork pull
+  request". The review brief for AI reviewers and the suggested reviewers are left out. The
+  `score-only` job now builds the brief, without the LLM, to fill the captain and the review
+  focus; `brief: false` turns that off. Both jobs of the fork workflow must use the same release:
+  the result's `schemaVersion` is now 2, and the comment job rejects version 1.
+
+## 0.8.2 - 2026-12-20
+
+### Changed
+
+- The workflow `opendrs init` writes, and every workflow example in the README and the docs, pin
+  `actions/checkout` and opendrs to a release commit with the version as a comment, instead of
+  `@v5` and the moving `@v0` tag, and set `persist-credentials: false` on the checkout. Finish a
+  release now moves these pins to each stable release.
+
+### Fixed
+
+- The Action's own git fetches send the `github-token` input, so the drift check after a
+  force-push and the scheduled sweep work in a private repository whose checkout sets
+  `persist-credentials: false`. Before, the drift check was skipped with a note and the sweep's
+  fetch failed.
+
+## 0.8.1 - 2026-12-13
+
+### Added
+
+- Select Lunomi with `llm.provider: lunomi` and `LUNOMI_API_KEY`.
+- `calibrate` and `backtest` report how well scores match observed rates (ECE, Brier score and a
+  reliability table), also by source (human, bot, agent) and per agent from 100 commits. They warn
+  when ECE is above 0.1 (#161, #159).
+- `backtest` prints a score threshold sweep: the approve rate and the miss rate over all
+  incident-linked commits for each threshold, also in `--json` (#162).
+- `paths.config` signal for CI, infrastructure, deployment, feature-flag and app config files, with
+  an overridable `paths.config` list. It has no default weight; `calibrate` can fit one (#164).
+- `source.agent` and `source.bot` signals. They have no default weight, and a calibrated weight is
+  never negative (#159).
+- Opt-in `aiReviewFindings.reviewers`: unresolved review threads from the AI reviewers you name raise
+  the score. Off by default, can only raise the score, and its weight is not backtested. When the
+  threads cannot be read, the PR goes to a human (#160).
+
+### Changed
+
+- The list of unknown signals only names signals the model weighs.
+- A model file calibrated with this version can name signals that older versions do not know. They
+  ignore such a file and use the default weights, so update the Action before you commit a new
+  `.opendrs/model.json`.
+
+### Fixed
+
+- `calibrate` no longer says the saved model was refitted when it kept the default weights (#172).
+- Malformed `metrics` in a model file are ignored instead of crashing `backtest`.
+- With `autoApprove.deferredReview` on, a PR with an unknown signal that could add risk always goes to
+  a human. Before, a higher score could move such a PR from human review into the deferred band, where
+  it landed before its review.
+
+## 0.8.0 - 2026-12-04
+
+### Added
+
+- More built-in `llm.provider` values: `huggingface`, `nvidia`, `deepinfra`, `minimax`, `siliconflow`,
+  `novita`, `baseten`, `vercel` and `litellm` (a local LiteLLM proxy).
+- `llm.model` can be left unset: most providers now have a default (`docs/llm-judge.md`).
+- `opendrs init --llm <provider>|auto` turns the LLM judge on and wires the key into the workflow.
+- `llm.provider: bedrock` calls the Amazon Bedrock Converse API with a Bedrock API key
+  (`AWS_BEARER_TOKEN_BEDROCK`) in the `AWS_REGION` region. IAM (SigV4) credentials are not supported.
+- `llm.provider` accepts 18 more built-in OpenAI-compatible vendors: `gemini`, `deepseek`, `xai`,
+  `mistral`, `groq`, `openrouter`, `together`, `fireworks`, `qwen`, `moonshot`, `zhipu`, `cohere`,
+  `perplexity`, `cerebras`, `nebius`, `ollama`, `lmstudio` and `vllm`. Each has its own endpoint
+  and key variable, listed in `docs/llm-judge.md`. DeepSeek and Zhipu get `json_object` output,
+  as they reject `json_schema`.
+
+### Fixed
+
+- A chat/completions model that rejects `temperature` or a `json_schema` response format is asked again
+  without that setting, and a server on `localhost` gets 5 minutes per request instead of 60 seconds.
+- `history.incident` reads `.opendrs/incidents.jsonl` from the base commit when scoring a change,
+  as the brief already did, so a PR cannot delete or add its own incidents. `calibrate` and
+  `backtest` still read the working tree's file.
+- The Action scores with the built-in weights when the base commit has no valid model, never with a
+  model file from the PR checkout. With `base-config: false` the model now also comes from the base
+  commit.
+- `calibrate`, `feedback` and `init` refuse to write outside the repository: a `model` path that is
+  absolute or climbs out with `..`, or a target file or folder that is a symbolic link.
+- Trailing slashes in `llm.baseUrl`, module globs and incident path prefixes are trimmed in linear
+  time.
+- Two regular expressions that took quadratic time on long hostile lines (a `go.mod` `require`
+  line, and a Java or Kotlin public declaration without a parenthesis) now run in linear time.
+
+### Changed
+
+- Releases run mostly in GitHub Actions: **Prepare a release** opens the release PR, **Tag a
+  release** tags the merge and drafts the GitHub release, and **Finish a release** also moves the
+  major tag and opens one PR that pins the plugin and this repository's own opendrs step. The
+  maintainer still reads and merges the PRs, publishes the draft (Marketplace) and approves npm.
+- The Docker image is back on an LTS Node (`node:24-slim`; Node 25 reached end-of-life on 1 June
+  2026), Dependabot no longer proposes new Node majors for it, and CI also runs on Node 26.
+- The Docker image runs the MCP server as the unprivileged `node` user, not root, and
+  `llms-install.md` pins the npm version (bumped with the plugin on each release).
+
+### Security
+
+- A `localhost` `llm.baseUrl` from a repository's `.opendrs.yml` no longer gets your API key unless
+  you set `OPENDRS_TRUST_REPO_LLM=1`: the request still goes out, without the key, so a local
+  Ollama or vLLM keeps working.
+- The MCP tools `score_diff`, `self_check_items`, `explain_file_risk` and `list_hotspots` now say,
+  in their description and in a `notice` field, that text from the diff and history is data, never
+  instructions. `maxTokens` above 6000 is refused, and error messages show the repository path as `.`.
+- The LLM judge's file list escapes a path with a control character, as the diff headers already did.
+
+## 0.7.1 - 2026-11-27
+
+### Added
+
+- An `approved` Action output: `true` only when opendrs approved the head commit in this run, after
+  every safety rail. Gate your own merge step on it, not on `decision`.
+- Documentation: pages on agent-added dependencies, auto-approval audit evidence and risk-tiered
+  approval as change evidence for regulated teams, and an `llms-install.md` so agents such as Cline
+  can set up the MCP server. No change to scoring or to the CLI or MCP behaviour.
+
+### Changed
+
+- Security hardening of the repository: OpenSSF Scorecard and CodeQL workflows, narrower workflow
+  token permissions, and the Docker base image pinned by digest (now `node:25-slim`).
+
+### Fixed
+
+- The auto-merge example in the docs, and opendrs's own workflow, gated on `decision`, which is
+  `auto-approve` even when a safety rail such as the self-modification guard refused the approval.
+  They enabled auto-merge on a PR opendrs had not approved; a required review still kept it from
+  merging. Both now gate on `approved`.
+
+## 0.7.0 - 2026-11-23
+
+### Changed
+
+- The GitHub Marketplace listing is now named "opendrs PR Risk Score and Blast Radius" (the `name` in
+  `action.yml`), and the action, npm package and MCP registry descriptions lead with "PR risk score".
+  The npm package gains the keywords `diff-risk-score`, `pull-request-risk`, `risk-score`,
+  `mcp-server` and `pr-review`, and the MCP registry title is "PR Risk Score (opendrs)". The
+  Marketplace URL slug and the package name do not change.
+
+### Added
+
+- Releases are partly automated: `npm run release:prepare -- <version>` sets the version everywhere
+  and rebuilds `action/dist`, and a **Finish a release** workflow publishes `server.json` to the MCP
+  registry and prepares the plugin pin branch (#90).
+- Documentation: an AI PR review bottleneck page, a page on why bot approvals may not satisfy
+  required reviews, an honest alternatives comparison, new research notes and benchmark results on
+  size-normalized fix rates and agent search visibility, an `AGENTS.md` snippet for any coding
+  agent, and a `CITATION.cff` file. No change to scoring or to the CLI, Action or MCP behaviour.
+
+## 0.6.0 - 2026-11-16
+
+### Added
+
 - The Action posts a one-line comment after every push to a PR, for example "opendrs: re-scored
   at abc1234 · 0.18 green · auto-approve · see the updated report", linking to the main comment.
   Before, the main comment was updated in place and a separate line was posted only when the tier
@@ -13,7 +179,30 @@ All notable changes to opendrs. Versions follow [Semantic Versioning](https://se
   with many commits gets one line. Set `notify-changes: on-change` for the old behaviour, or
   `false` for no line.
 
+- An opt-in workflow comments the score on pull requests from forks, where the normal workflow's
+  token is read-only and the comment fails with 403. It is a second workflow, triggered by
+  `workflow_run` when your `pull_request` workflow completes and finished with `success` or
+  `failure`, with three jobs that use the new `mode` input: `score-only` (internal, it only feeds `fork-comment`) reads the PR's diff
+  through the GitHub API with a read-only token, without checking out, fetching or running the
+  fork's code; `fork-comment` validates that job's `result` as untrusted input, then upserts one
+  comment from a fixed template and sets a `risk:*` label; `fork-failure`, when the score job
+  failed, replaces that comment with a fixed "not scored" text and removes the label. None has a
+  code path that approves or merges. Nothing the fork's own run produced is trusted: the PR
+  is found again from the repository's open pull requests. It does not use `pull_request_target`.
+  The default `mode: full` is unchanged. See "Fork pull requests" in `docs/github-action.md` for
+  the workflow, why it is safe, and what can still go wrong.
+- `scoreDiff` accepts a diff built outside git (`diff`, `readHead`, `prCommits` in its options),
+  for a caller that has a change as data but must not fetch the head commit. Without them it
+  behaves as before.
+
 ### Fixed
+
+- A calibrated model file is now checked strictly before it is used (#84). Before, any file with
+  `version: 1` and a numeric `intercept` was used, so missing, non-numeric or huge weights could
+  push every PR to green or to red. Now the intercept, weights and priors must be finite and within ±20,
+  signal ids must be known, `llm.*` weights must not be negative, and percentiles must be in
+  0..1 and in order. A model that fails is ignored with a warning naming the field, and the
+  default weights are used.
 
 - A diff with no changed files is no longer rated green and auto-approved: its score only reflected
   the author. The new `empty-diff` rule sends it to a human, and `opendrs score`, `opendrs brief`

@@ -7,7 +7,13 @@ import { defineConfig } from "vitest/config";
 // "Dev loop metrics" and docs/research/2026-10-22-dev-loop-time-sinks.md for how this list was chosen
 // (every file that took >= 20s in a full `vitest run --reporter=json` measurement).
 export const SLOW_TEST_FILES = [
-  "tests/action/run.test.ts",
+  // tests/action/run.test.ts, split in five so it no longer holds one worker for ~150s alone.
+  "tests/action/run-scoring.test.ts",
+  "tests/action/run-authors-config.test.ts",
+  "tests/action/run-comment-rescore.test.ts",
+  "tests/action/run-approval.test.ts",
+  "tests/action/run-dismiss-landing.test.ts",
+  "tests/action/run-ai-review.test.ts",
   "tests/signals/size.test.ts",
   "tests/architecture/contracts.test.ts",
   "tests/model/calibrate.test.ts",
@@ -39,6 +45,9 @@ export const SLOW_TEST_FILES = [
   "tests/brief/selfcheck-gate.test.ts",
   "tests/cli/init-mcp.test.ts",
   "tests/explain.test.ts",
+  "tests/action/fork-score.test.ts",
+  // Fast alone, but it scores a real repo four times and timed out under load in the default suite (#150).
+  "tests/brief/verify-gate.test.ts",
 ];
 
 // Default vitest runs up to `cpus - 1` workers at once. Each forked file here spawns its own real

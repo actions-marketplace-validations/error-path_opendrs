@@ -9,6 +9,16 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    # codeql-action steps must all run the same version, so they are bumped in one PR.
+    groups:
+      codeql-action: { patterns: ["github/codeql-action/*"] }
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: weekly }
+    # Digest and patch bumps only: a new Node major is chosen by hand, and only an LTS (even) one.
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: bundler
     directory: /docs
     schedule: { interval: weekly }

@@ -193,6 +193,50 @@ paths:
     - "**/payment*/**"
     - "**/billing/**"
     - "**/security/**"
+  # Config and infrastructure files, for the paths.config signal. It has no weight until
+  # "opendrs calibrate" fits one. Matched ignoring case. A list you set replaces this default.
+  config:
+    # CI pipelines.
+    - ".github/workflows/*.y*ml"
+    - "**/.gitlab-ci.y*ml"
+    - ".circleci/*.y*ml"
+    - "**/azure-pipelines*.y*ml"
+    - ".buildkite/*.y*ml"
+    - "**/bitbucket-pipelines.yml"
+    - "**/.travis.yml"
+    - "**/.drone.yml"
+    - "**/cloudbuild.y*ml"
+    - "**/Jenkinsfile"
+    # Infrastructure as code and containers.
+    - "**/*.tf"
+    - "**/*.tf.json"
+    - "**/*.tfvars"
+    - "**/*.tfvars.json"
+    - "**/terragrunt.hcl"
+    - "**/*.bicep"
+    - "**/Pulumi*.y*ml"
+    - "**/serverless.y*ml"
+    - "**/cloudformation/**/*.{json,y*ml}"
+    - "**/ansible/**/*.y*ml"
+    - "**/Dockerfile"
+    - "**/docker-compose*.y*ml"
+    - "**/compose.y*ml"
+    # Kubernetes and Helm.
+    - "**/{k8s,kubernetes,helm,charts}/**/*.y*ml"
+    - "**/Chart.yaml"
+    - "**/kustomization.y*ml"
+    - "**/helmfile.y*ml"
+    # Feature flags: data files only, not the code that reads them.
+    - "**/{feature-flags,feature_flags,featureflags}/**/*.{json,toml,y*ml}"
+    - "**/{feature-flags,feature_flags,featureflags}.{json,toml,y*ml}"
+    # Application config: data files directly in a config folder, and well-known names.
+    - "**/config/*.{ini,json,properties,toml,y*ml}"
+    - "**/application.{properties,y*ml}"
+    - "**/application-*.{properties,y*ml}"
+    - "**/appsettings.json"
+    - "**/appsettings.*.json"
+    - "**/.env"
+    - "**/.env.{development,production,staging}"
   # Excluded from size and churn (lockfiles, generated and vendored code); never auto-approved.
   # Unlike block and critical, a list you set for ignore or tests replaces the default.
   ignore:
@@ -246,8 +290,8 @@ content:
 # Optional LLM judge, one extra signal. The diff and PR text are treated as untrusted.
 llm:
   enabled: false
-  provider: anthropic   # anthropic | openai (any OpenAI-compatible endpoint)
-  model: claude-sonnet-5
+  provider: anthropic   # anthropic | bedrock | openai (any OpenAI-compatible endpoint) | gemini, deepseek, groq, ... (docs/llm-judge.md)
+  # model: claude-sonnet-5    # unset: the provider's default (docs/llm-judge.md)
   # baseUrl: https://api.openai.com/v1   # for OpenAI-compatible servers (Azure, Ollama, vLLM)
   # apiKeyEnv: MY_KEY_VAR                # default: ANTHROPIC_API_KEY or OPENAI_API_KEY
   includeDescription: false   # the PR body is untrusted; the title only by default
@@ -315,10 +359,13 @@ jobs:
   opendrs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      # Pinned to release commits; the version is in the comment. Dependabot can keep them current.
+      # error-path/opendrs@v0 also works: a moving tag for the latest 0.x release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0   # full history: the score uses past commits and authors
-      - uses: error-path/opendrs@v0
+          persist-credentials: false   # keep the token out of .git/config
+      - uses: error-path/opendrs@70d3c9b72360269a05715d53aa490770773134bd # v0.8.2
         id: opendrs
         # with:
         #   llm-api-key: \${{ secrets.ANTHROPIC_API_KEY }}   # only used when llm.enabled

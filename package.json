@@ -1,8 +1,8 @@
 {
   "name": "@error-path/opendrs",
-  "version": "0.5.2",
+  "version": "0.8.2",
   "mcpName": "io.github.error-path/opendrs",
-  "description": "Open Diff Risk Score: a calibrated 0-1 risk score for every pull request, for risk-based auto-approval.",
+  "description": "PR risk score and blast radius analyzer for pull requests: a calibrated 0-1 score from git history and the import graph, to auto-approve low-risk PRs. CLI, GitHub Action and MCP server.",
   "type": "module",
   "license": "MIT",
   "author": "error-path",
@@ -29,7 +29,12 @@
     "merge-queue",
     "ai-code-review",
     "pr-risk",
-    "claude-code"
+    "claude-code",
+    "diff-risk-score",
+    "pull-request-risk",
+    "risk-score",
+    "mcp-server",
+    "pr-review"
   ],
   "engines": {
     "node": ">=22"
@@ -58,7 +63,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node scripts/record-run.mjs test -- vitest run",
     "test:slow": "node scripts/record-run.mjs test:slow -- vitest run --config vitest.slow.config.ts",
-    "check": "node scripts/record-run.mjs check -- node scripts/run-check.mjs"
+    "check": "node scripts/record-run.mjs check -- node scripts/run-check.mjs",
+    "release:prepare": "node scripts/release.mjs prepare"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1",

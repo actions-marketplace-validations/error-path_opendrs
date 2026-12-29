@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderBriefMarkdown } from "../brief/render.js";
 import { selfCheckItems } from "../brief/selfcheck.js";
-import { CONFIG_FILE, defaultConfig, loadConfig, parseConfigText, type OpendrsConfig } from "../domain/config.js";
+import { CONFIG_FILE, loadConfig, type OpendrsConfig } from "../domain/config.js";
+import { defaultKeyEnv } from "../domain/llm-vendors.js";
 import type { Decision, ModelWeights, Tier } from "../domain/types.js";
 import { OpendrsError } from "../domain/types.js";
 import { scoreDiff } from "../engine.js";
@@ -11,9 +12,12 @@ import { git, gitMaybe } from "../git/exec.js";
 import { matchAny } from "../git/glob.js";
 import { buildHistoryIndex } from "../git/history.js";
 import { TRUST_REPO_LLM_ENV } from "../llm/provider.js";
+import { DEFAULT_WEIGHTS } from "../model/defaults.js";
 import { assignReviewer, suggestReviewers } from "../policy/reviewers.js";
 import { cell } from "../report/escape.js";
 import { renderMarkdown } from "../report/markdown.js";
+import { readAiReviewFindings } from "./ai-review.js";
+import { logBaseConfigSource, readBaseConfig, readBaseModel, requireCommit } from "./base-settings.js";
 import { HOLD_LABEL, changesRequested, eligibleMarker, noreplyLogin, ownApprovals, readEligibleSince, reconcileApproval, stopMerge, withdraw } from "./approval.js";
 import { GitHubError, type IssueComment, isSelf, sameLogin, unlessForbidden, type GitHubClient } from "./github.js";
 import { parseSelfCheck, renderSelfCheckLine } from "./selfcheck.js";
@@ -93,43 +97,32 @@ function readPullRequest(event: unknown): PullRequest {
   return pr;
 }
 
-async function requireCommit(repoDir: string, sha: string, which: string): Promise<void> {
-  if ((await gitMaybe(repoDir, ["cat-file", "-e", `${sha}^{commit}`])) === undefined) {
-    throw new OpendrsError(`${which} commit ${sha} is not in the checkout. Use actions/checkout with fetch-depth: 0.`, "git");
-  }
-}
-
-async function loadSettings(d: ActionDeps, base: string): Promise<{ config: OpendrsConfig; model?: ModelWeights }> {
-  const text = await gitMaybe(d.repoDir, ["show", `${base}:${CONFIG_FILE}`]);
-  const baseConfig = text === undefined ? defaultConfig() : parseConfigText(text);
-  if (!d.inputs.baseConfig) {
-    d.io.warning(
+/**
+ * Loads the config and the calibrated model for a run.
+ *
+ * @param dependencies - The run's dependencies; `inputs.baseConfig` chooses where the config is read from.
+ * @param base - The pull request's base commit.
+ * @returns The config, and the model when the base commit has a valid one (whatever `base-config` is).
+ */
+async function loadSettings(dependencies: ActionDeps, base: string): Promise<{ config: OpendrsConfig; model?: ModelWeights }> {
+  const { config: baseConfig, hasConfigFile } = await readBaseConfig(dependencies.repoDir, base);
+  let config = baseConfig;
+  if (!dependencies.inputs.baseConfig) {
+    dependencies.io.warning(
       `base-config is false: ${CONFIG_FILE} is read from the PR checkout, so a PR can change its own gate. ` +
-        "Auto-approval still refuses PRs that modify it. The llm section and the model path still come from the base commit.",
+        "Auto-approval still refuses PRs that modify it. The llm section and the model still come from the base commit.",
     );
     // Never let a PR choose where the LLM key is sent (llm.baseUrl) or which secret is exported (llm.apiKeyEnv).
-    return { config: { ...(await loadConfig(d.repoDir)), llm: baseConfig.llm, model: baseConfig.model } };
+    // Nor drop the AI reviewer whose findings count against it.
+    config = { ...(await loadConfig(dependencies.repoDir)), llm: baseConfig.llm, model: baseConfig.model, aiReviewFindings: baseConfig.aiReviewFindings };
+  } else {
+    logBaseConfigSource(dependencies.io, base, hasConfigFile);
   }
-  d.io.info(text === undefined ? `No ${CONFIG_FILE} on base commit ${base}: using defaults.` : `Using ${CONFIG_FILE} from base commit ${base}.`);
-  const config = baseConfig;
-
-  const raw = await gitMaybe(d.repoDir, ["show", `${base}:${config.model}`]);
-  if (raw === undefined) return { config };
-  try {
-    const model = JSON.parse(raw) as ModelWeights;
-    if (model.version === 1 && typeof model.intercept === "number") {
-      d.io.info(`Using calibrated model ${config.model} from the base commit.`);
-      return { config, model };
-    }
-  } catch {
-    // fall through to the warning
-  }
-  d.io.warning(`${config.model} on the base commit is not a valid model; it is ignored.`);
-  return { config };
+  const model = await readBaseModel(dependencies.repoDir, base, config, dependencies.io);
+  return model === undefined ? { config } : { config, model };
 }
 
-const llmKeyEnv = (config: OpendrsConfig) =>
-  config.llm.apiKeyEnv ?? (config.llm.provider === "openai" ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY");
+const llmKeyEnv = (config: OpendrsConfig) => config.llm.apiKeyEnv ?? defaultKeyEnv(config.llm.provider);
 
 /**
  * Whether GitHub maps the head commit's author email to the account that opened the PR (the
@@ -230,6 +223,13 @@ async function failClosed({ client, io }: ActionDeps, pr: PullRequest): Promise<
   }
 }
 
+/**
+ * Does the work of {@link runPullRequest}, without its fail-closed handling.
+ *
+ * @param d - The run's dependencies.
+ * @param pr - The pull request.
+ * @returns The score, tier and decision, and whether opendrs approved the head commit.
+ */
 async function scorePullRequest(d: ActionDeps, pr: PullRequest): Promise<ActionOutcome> {
   const { client, io } = d;
   await requireCommit(d.repoDir, pr.base.sha, "Base");
@@ -256,7 +256,7 @@ async function scorePullRequest(d: ActionDeps, pr: PullRequest): Promise<ActionO
   const history = await buildHistoryIndex(d.repoDir, mergeBase, config);
 
   const viewer = await client.viewerLogin();
-  if (viewer === undefined) io.info("Could not read the token's login: opendrs's own comment and approvals are matched by marker and bot account.");
+  if (viewer === undefined) io.info("Could not read the token's login: opendrs's own comment and approvals are matched by marker and the github-actions[bot] account.");
   const changesRequestedBy = await changesRequested(client, pr.number, viewer);
 
   // opendrs's own comment carries the previous run's state; read now so the drift detector has its
@@ -274,13 +274,19 @@ async function scorePullRequest(d: ActionDeps, pr: PullRequest): Promise<ActionO
   const firstRun =
     previousState === undefined ? 1 : previousState.firstRun ?? (previousState.first !== undefined ? 1 : previousState.run);
 
+  // Read last, so that a review that finished while the job ran still counts.
+  const { reviewers } = config.aiReviewFindings;
+  const aiReviewFindings = reviewers.length > 0 ? await readAiReviewFindings(client, io, pr.number, pr.user?.login, reviewers) : undefined;
+
   const result = await io.group("Score", async () => {
     const r = await scoreDiff({
       repoDir: d.repoDir,
       base: pr.base.sha,
       head: pr.head.sha,
       config,
-      model,
+      // Without a valid model on the base commit, the built-in weights: never the PR checkout's model file.
+      model: model ?? DEFAULT_WEIGHTS,
+      modelKind: model === undefined ? "default" : "calibrated",
       history,
       authorVerified: author.verified,
       account: pr.user ? { login: pr.user.login, type: pr.user.type } : undefined,
@@ -294,6 +300,7 @@ async function scorePullRequest(d: ActionDeps, pr: PullRequest): Promise<ActionO
         draft: pr.draft,
         changesRequestedBy,
       },
+      aiReviewFindings,
       brief: d.inputs.brief ? { maxTokens: config.brief.maxTokens, firstHead, firstRun, onError: (m) => io.warning(m) } : undefined,
     });
     io.info(`score ${r.score.toFixed(3)}, tier ${r.tier}, decision ${r.policy.decision}`);
@@ -324,6 +331,7 @@ async function scorePullRequest(d: ActionDeps, pr: PullRequest): Promise<ActionO
   const current = await client.pullHeadSha(pr.number);
   if (current !== pr.head.sha) {
     io.notice(`The PR head moved to ${current} while opendrs scored ${pr.head.sha}: not approving. The run for the new head decides.`);
+    io.setOutput("approved", "false");
     return { score: result.score, tier: result.tier, decision: result.policy.decision, approved: false };
   }
 
@@ -351,6 +359,8 @@ async function scorePullRequest(d: ActionDeps, pr: PullRequest): Promise<ActionO
   const approval = await io.group("Approval", () =>
     reconcileApproval({ client, io, pr, config, result, files, viewer, now: new Date(), eligibleSince: trustedSince(mine, pr.head.sha), labels, commentEnabled: d.inputs.comment }),
   );
+  // Unlike `decision`, this is after every safety rail: a workflow's own merge step must gate on it.
+  io.setOutput("approved", String(approval.approved));
 
   const rescore = previousState ? rescoreLine(previousState, runNumber, pr.head.sha, result.score, result.tier) : undefined;
 

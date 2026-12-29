@@ -2,7 +2,7 @@
 layout: default
 layout_class: home
 software: true
-description: "Open-source PR blast radius analyzer. A calibrated 0-1 risk score per pull request: low-risk, AI-reviewed PRs auto-approve; risky ones wait for a human."
+description: "Open-source PR blast radius analyzer. A 0-1 risk score per pull request: low-risk, AI-reviewed PRs auto-approve; risky ones wait for a human."
 faq:
   - q: "What is the blast radius of a pull request?"
     a: "It is how much can break if the change is wrong: how many files import the changed code, whether exported or public symbols changed, and whether the change reaches critical paths. opendrs measures it from your import graph and combines it with file history, author experience, size and missing tests into one 0-1 risk score. See [What is PR blast radius?](blast-radius.html)."
@@ -22,7 +22,7 @@ faq:
 <div class="wrap">
   <section class="hero">
     <h1>opendrs: a 0–1 risk score for every pull request</h1>
-    <p class="lede">AI writes code and AI reviews it, so the final human review is now the bottleneck. opendrs scores each PR's risk from its blast radius and history, tells your AI reviewer where to look, and tells the last human reviewer how much attention the PR needs and what the editor and the AI rounds didn't show. Low-risk PRs can be approved and merged on their own.</p>
+    <p class="lede">AI writes code and AI reviews it, so the final human review is now <a href="ai-pr-review-bottleneck.html">the bottleneck</a>. opendrs scores each PR's risk from its blast radius and git history with a statistical model (no LLM needed; an LLM judge is optional), tells your AI reviewer where to look, and tells the last human reviewer how much attention the PR needs and what the editor and the AI rounds didn't show. Low-risk PRs can be approved and merged on their own.</p>
     <div class="actions">
       <a class="button primary" href="auto-approve.html">Set up auto-approval</a>
       <a class="button" href="https://github.com/error-path/opendrs">View on GitHub</a>
@@ -102,6 +102,7 @@ faq:
       <p><strong>A PR cannot turn it off</strong>The config and model are read from the base branch. The Action never approves changes to its own config or to CI, and never approves PRs from forks.</p>
       <p><strong>Unknown is never safe</strong>A signal that cannot be computed blocks approval whenever it could have changed the tier. A failed LLM answer counts the same way.</p>
     </div>
+    <p>Measured so far: on the public ApacheJIT benchmark, calibrated opendrs reaches AUC 0.823 and catches 67% of buggy commits in its riskiest 30%, on par with a regression on the classic JIT metrics (0.821, 66%). Untuned, it ranked later-fixed commits better than chance in 17 of 18 open-source repositories (median AUC 0.71). The labels come from reverts and bug-fix commits, not production incidents. Tables and caveats are in the <a href="results.html">benchmark results</a>.</p>
   </section>
 
   <section aria-labelledby="ways">
@@ -109,7 +110,7 @@ faq:
     <table class="ways">
       <thead><tr><th scope="col">Where</th><th scope="col">How</th></tr></thead>
       <tbody>
-        <tr><td>GitHub Action</td><td><code>uses: error-path/opendrs@v0</code>, from the <a href="https://github.com/marketplace/actions/opendrs-diff-risk-score">GitHub Marketplace</a>. <a href="github-action.html">Setup guide</a></td></tr>
+        <tr><td>GitHub Action</td><td><code>uses: error-path/opendrs@v0</code>, from the <a href="https://github.com/marketplace/actions/opendrs-pr-risk-score-and-blast-radius">GitHub Marketplace</a>. <a href="github-action.html">Setup guide</a></td></tr>
         <tr><td>CLI</td><td><code>npx @error-path/opendrs score</code> in any git repository</td></tr>
         <tr><td>Claude Code plugin</td><td><code>/plugin marketplace add error-path/opendrs</code>, then <code>/plugin install opendrs@opendrs</code></td></tr>
         <tr><td>Agent skill</td><td><code>npx skills add error-path/opendrs</code> for Claude Code, Cursor, Codex and others</td></tr>

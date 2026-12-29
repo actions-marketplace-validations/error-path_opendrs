@@ -56,13 +56,20 @@ const normaliseLogin = (login: string) => login.toLowerCase().replace(/\[bot\]$/
 export const sameLogin = (a: string | undefined, b: string | undefined): boolean =>
   a !== undefined && b !== undefined && normaliseLogin(a) === normaliseLogin(b);
 
+/** The account GITHUB_TOKEN writes comments and reviews as, in REST responses. */
+const GITHUB_ACTIONS_BOT = "github-actions[bot]";
+
 /**
- * Whether `user` is this token's account. When the identity is unknown (`viewer` undefined),
- * any bot account counts; callers also require the opendrs marker in the body.
+ * Whether `user` is this token's account. Callers also require the opendrs marker in the body.
+ *
+ * @param user - The author of a comment or review.
+ * @param viewer - The token's login, or undefined when GitHub did not say.
+ * @returns True for this token's account. With the login unknown only `github-actions[bot]` counts,
+ *   so another bot's copy of the marker is never taken for opendrs's own.
  */
 export function isSelf(user: GitHubUser | null, viewer: string | undefined): boolean {
   if (!user) return false;
-  return viewer === undefined ? user.type === "Bot" : sameLogin(user.login, viewer);
+  return viewer === undefined ? user.login === GITHUB_ACTIONS_BOT : sameLogin(user.login, viewer);
 }
 
 /** An entry of GET /pulls/{n}/commits. `author` is GitHub's verified email-to-account mapping. */
@@ -89,6 +96,9 @@ const OPENDRS_LABELS: Record<string, { color: string; description: string }> = {
 /** The colour GitHub gives a label it creates on the fly when one is added that does not exist. */
 const DEFAULT_LABEL_COLOR = "ededed";
 
+/** How long one GitHub request may take. */
+const REQUEST_TIMEOUT_MS = 30_000;
+
 export interface GitHubClientOptions {
   token: string;
   apiUrl: string;
@@ -103,17 +113,30 @@ export class GitHubClient {
 
   constructor(private readonly opts: GitHubClientOptions) {}
 
-  private async send(method: string, url: string, body?: unknown): Promise<Response> {
+  /**
+   * Sends one request to GitHub with the token.
+   *
+   * @param method - The HTTP method.
+   * @param url - The full URL.
+   * @param body - A value to send as JSON, if any.
+   * @param acceptedMediaType - The `accept` header; GitHub's JSON unless a caller needs raw bytes.
+   * @returns The response, when its status is 2xx.
+   * @throws {@link GitHubError} On any other status, with GitHub's message.
+   * @throws A `TimeoutError` when GitHub does not answer within 30 seconds.
+   */
+  private async send(method: string, url: string, body?: unknown, acceptedMediaType = "application/vnd.github+json"): Promise<Response> {
     const res = await fetch(url, {
       method,
       headers: {
         authorization: `Bearer ${this.opts.token}`,
-        accept: "application/vnd.github+json",
+        accept: acceptedMediaType,
         "x-github-api-version": "2022-11-28",
         "user-agent": "opendrs-action",
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
+      // A hung request must fail the run (which then fails closed), not stall it until the job times out.
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!res.ok) {
       const detail = await res.json().then((d: { message?: string }) => d.message, () => undefined);
@@ -219,9 +242,146 @@ export class GitHubClient {
     return (await this.rest<{ head: { sha: string } }>("GET", `${this.repoPath}/pulls/${pr}`)).head.sha;
   }
 
+  /**
+   * Reads a list endpoint page by page, stopping at a page limit.
+   *
+   * @param path - The endpoint's path, with any query.
+   * @param maxPages - The most pages (100 entries each) to request.
+   * @returns The entries read, and whether that was the whole list.
+   */
+  private async paginateUpTo<Entry>(path: string, maxPages: number): Promise<{ entries: Entry[]; isComplete: boolean }> {
+    const entries: Entry[] = [];
+    let url: string | undefined = `${this.opts.apiUrl}${path}${path.includes("?") ? "&" : "?"}per_page=100`;
+    for (let page = 0; url && page < maxPages; page++) {
+      const response = await this.send("GET", url);
+      entries.push(...((await response.json()) as Entry[]));
+      url = response.headers.get("link")?.match(/<([^>]+)>;\s*rel="next"/)?.[1];
+    }
+    return { entries, isComplete: url === undefined };
+  }
+
+  /**
+   * Lists a pull request's comments, oldest first, up to a page limit.
+   *
+   * @param pullNumber - The pull request number.
+   * @param maxPages - The most pages (100 comments each) to request.
+   * @returns The comments read, and whether that was all of them.
+   */
+  async listPullRequestComments(pullNumber: number, maxPages: number): Promise<{ comments: IssueComment[]; isComplete: boolean }> {
+    const { entries, isComplete } = await this.paginateUpTo<IssueCommentFromGitHub>(`${this.repoPath}/issues/${pullNumber}/comments`, maxPages);
+    return { comments: entries.map(({ html_url: comment_page_url, ...commentFields }) => ({ ...commentFields, comment_page_url })), isComplete };
+  }
+
+  /**
+   * Lists the open pull requests whose head is one branch of one account, up to a page limit.
+   *
+   * @param headOwner - The login that owns the head repository.
+   * @param headBranch - The head branch name. A fork chooses it, so it is only ever sent URL-encoded.
+   * @param maxPages - The most pages (100 pull requests each) to request.
+   * @returns The pull requests as GitHub returns them, unchecked, and whether that was the whole list.
+   */
+  listOpenPullRequestsByHeadBranch(headOwner: string, headBranch: string, maxPages: number): Promise<{ entries: unknown[]; isComplete: boolean }> {
+    const headFilter = encodeURIComponent(`${headOwner}:${headBranch}`);
+    return this.paginateUpTo<unknown>(`${this.repoPath}/pulls?state=open&head=${headFilter}`, maxPages);
+  }
+
+  /**
+   * Reads one pull request.
+   *
+   * @param pullNumber - The pull request number.
+   * @returns The pull request as GitHub returns it, unchecked: the caller validates it.
+   */
+  readPullRequest(pullNumber: number): Promise<unknown> {
+    return this.rest<unknown>("GET", `${this.repoPath}/pulls/${pullNumber}`);
+  }
+
+  /**
+   * Compares two commits to find where the head's history left the base's.
+   *
+   * @param baseSha - The base commit hash.
+   * @param headSha - The head commit hash.
+   * @returns The comparison as GitHub returns it (`merge_base_commit` among it), unchecked.
+   */
+  compareBaseAndHeadCommits(baseSha: string, headSha: string): Promise<unknown> {
+    return this.rest<unknown>("GET", `${this.repoPath}/compare/${baseSha}...${headSha}?per_page=1`);
+  }
+
+  /**
+   * Lists the files a pull request changes, with each file's patch, stopping early on a huge one.
+   *
+   * @param pullNumber - The pull request number.
+   * @param maxFiles - Stop asking for more pages once more than this many files have arrived.
+   * @returns The files as GitHub returns them, unchecked. More than `maxFiles` entries means the list is incomplete.
+   */
+  async listPullRequestFiles(pullNumber: number, maxFiles: number): Promise<unknown[]> {
+    const files: unknown[] = [];
+    let url: string | undefined = `${this.opts.apiUrl}${this.repoPath}/pulls/${pullNumber}/files?per_page=100`;
+    while (url && files.length <= maxFiles) {
+      const response = await this.send("GET", url);
+      files.push(...((await response.json()) as unknown[]));
+      url = response.headers.get("link")?.match(/<([^>]+)>;\s*rel="next"/)?.[1];
+    }
+    return files;
+  }
+
+  /**
+   * Downloads a git blob's bytes, giving up on one that is too big.
+   *
+   * @param blobSha - The blob's hash. The caller has checked that it is a hash.
+   * @param maxBytes - The largest blob to download.
+   * @returns The bytes, or undefined when the blob is larger than `maxBytes`.
+   */
+  async readBlobContent(blobSha: string, maxBytes: number): Promise<Buffer | undefined> {
+    const response = await this.send("GET", `${this.opts.apiUrl}${this.repoPath}/git/blobs/${blobSha}`, undefined, "application/vnd.github.raw+json");
+    const bodyReader = response.body?.getReader();
+    if (!bodyReader) return undefined;
+    if (Number(response.headers.get("content-length") ?? 0) > maxBytes) {
+      await bodyReader.cancel();
+      return undefined;
+    }
+    const chunks: Uint8Array[] = [];
+    let receivedBytes = 0;
+    for (;;) {
+      const { done: isDone, value } = await bodyReader.read();
+      if (isDone) break;
+      receivedBytes += value.length;
+      // The size header can be missing, so the stream is cut off at the cap as well.
+      if (receivedBytes > maxBytes) {
+        await bodyReader.cancel();
+        return undefined;
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks);
+  }
+
   /** The PR's commits, oldest first (GitHub lists at most 250). */
   listPullCommits(pr: number) {
     return this.paginate<PullCommit>(`${this.repoPath}/pulls/${pr}/commits`);
+  }
+
+  /**
+   * Reads one page of 100 review threads: who opened and who resolved each. Never asks for a comment's text.
+   *
+   * @param pullNumber - The pull request number.
+   * @param cursor - The previous page's `endCursor`, or null for the first page.
+   * @returns The reply as GitHub returns it, unchecked: the caller validates it.
+   */
+  readReviewThreadsPage(pullNumber: number, cursor: string | null): Promise<unknown> {
+    return this.graphql<unknown>(
+      `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+        repository(owner: $owner, name: $name) {
+          pullRequest(number: $number) {
+            reviewThreads(first: 100, after: $after) {
+              totalCount
+              pageInfo { hasNextPage endCursor }
+              nodes { isResolved resolvedBy { login } comments(first: 1) { nodes { author { __typename login } } } }
+            }
+          }
+        }
+      }`,
+      { owner: this.opts.owner, name: this.opts.repo, number: pullNumber, after: cursor },
+    );
   }
 
   listReviews(pr: number) {

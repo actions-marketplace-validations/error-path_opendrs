@@ -1,6 +1,6 @@
 ---
-title: "Feeding the review brief to an LLM reviewer"
-description: "How to get opendrs's review brief in front of Claude Code, claude-code-action, Cursor Bugbot, CodeRabbit, GitHub Copilot and Codex, with the exact recipe for each."
+title: "Feed a PR risk brief to Claude Code or CodeRabbit"
+description: "Recipes for putting the opendrs review brief in front of Claude Code, Cursor Bugbot, CodeRabbit, GitHub Copilot and Codex."
 ---
 
 # Feeding the review brief to an LLM reviewer
@@ -58,7 +58,7 @@ output directly:
 
 {% raw %}
 ```yaml
-- uses: error-path/opendrs@v0
+- uses: error-path/opendrs@70d3c9b72360269a05715d53aa490770773134bd # v0.8.2
   id: opendrs
 - uses: anthropics/claude-code-action@v1
   with:
@@ -98,10 +98,10 @@ jobs:
   review:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: error-path/opendrs@v0
+      - uses: error-path/opendrs@70d3c9b72360269a05715d53aa490770773134bd # v0.8.2
         id: opendrs
       - uses: anthropics/claude-code-action@v1
         with:
@@ -117,7 +117,31 @@ jobs:
 ```
 {% endraw %}
 
-As in the action's own `examples/pr-review-comprehensive.yml`.
+As in the action's own `examples/pr-review-comprehensive.yml`. opendrs is pinned to the latest
+release's commit, with the version in a comment. `@v0` also works: it is a moving tag that always
+points to the latest 0.x release, so whoever can move it decides what runs with your token.
+
+### Run a paid review only above a risk threshold
+
+A deep LLM review costs money and time on every push. To skip it on low-risk pull requests, run
+opendrs first and put a condition on the review step. In the example workflow above, change only
+this step:
+
+{% raw %}
+```yaml
+      - uses: anthropics/claude-code-action@v1
+        if: steps.opendrs.outputs.tier != 'green'
+```
+{% endraw %}
+
+The review then runs when the tier is yellow or red, and also when opendrs set no tier, so a missing
+score never skips it. To use your own threshold, compare the score instead, for example
+`if: steps.opendrs.outputs.score >= 0.5`; a missing score counts as 0 there and skips the review. The
+same condition works on the step of any other reviewer that runs as an Action.
+
+Do not list this job in [`autoApprove.requireAiReview`](github-action.md#pairing-with-an-ai-reviewer).
+When the review step is skipped the job still succeeds, so opendrs could count a review that never
+ran.
 
 ## Cursor Bugbot
 
